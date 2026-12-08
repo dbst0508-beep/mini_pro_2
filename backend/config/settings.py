@@ -127,3 +127,7 @@ CELERY_RESULT_BACKEND = CELERY_BROKER_URL
 
 #celery beat 의 "매일 몇 시"를 settings의 시간에 맞춤
 CELERY_TIMEZONE = TIME_ZONE 
+
+#공공데이터포털 일반 인증키 
+#.get + 빈 문자열 기본 값: 키가 없어도 서버와 테스트는 가능 (test API는 mock로 대체)
+DATA_GO_KR_API_KEY = os.environ.get("DATA_GO_KR_API_KEY","")
