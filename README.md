@@ -46,7 +46,11 @@ erDiagram
 ```
 backend/          Django 프로젝트
   config/         설정, Celery 연결
-  nonpay/         비급여 데이터 앱 (모델, 테스트)
+  nonpay/         비급여 데이터 앱
+    models.py     모델 4개
+    hira.py       심평원 API 호출 (모든 페이지를 받아 dict 리스트로)
+    tasks.py      수집 태스크 (항목, 종별·지역 통계 저장)
+    tests.py      테스트 (외부 API는 mock)
 docs/작업기록/     작업마다 무엇을, 왜 바꿨는지 기록
 docker-compose.yml
 .env.example      필요한 환경변수 이름 (값은 비어 있음)
@@ -71,13 +75,35 @@ uv run --env-file ../.env celery -A config worker -l info    # Celery 작업자 
 
 `.env`는 git에 올리지 않습니다.
 
+## 데이터 수집
+
+심평원 API는 서버의 Celery 태스크에서만 호출합니다. 화면은 우리 DB 결과만 받습니다.
+
+| 태스크 | 가져오는 것 | 저장하는 곳 |
+|---|---|---|
+| `collect_items` | ③ 비급여 항목 목록 | `NonpayItem` |
+| `collect_stats` | ⑥ 종별, ⑦ 지역 가격 통계 | `PriceStat` (가로형 응답을 (항목, 그룹)별 세로형으로 풀어서 저장) |
+
+지금은 손으로 실행합니다 (매일 자동 실행은 예정). **항목을 먼저** 모아야 통계가 연결됩니다.
+
+```bash
+cd backend
+uv run --env-file ../.env python manage.py shell -c "from nonpay.tasks import collect_items; print(collect_items())"   # 항목 수집 (943건)
+uv run --env-file ../.env python manage.py shell -c "from nonpay.tasks import collect_stats; print(collect_stats())"   # 통계 수집
+```
+
+- 같은 데이터를 다시 받아도 줄이 늘지 않습니다 (덮어쓰기).
+- 통계에서 0이나 빈 값은 "데이터 없음"이라 NULL로 저장합니다. 그 밖의 금액은 원본 그대로입니다.
+- 항목 목록에 없는 통계 코드는 저장하지 않고 경고 로그로 개수를 남깁니다.
+
 ## 테스트
 ```bash
 cd backend
 uv run --env-file ../.env python manage.py test
 ```
-외부 API(심평원, LLM)는 테스트에서 mock으로 대체합니다.
+외부 API(심평원, LLM)는 테스트에서 mock으로 대체합니다. 공공데이터포털 인증키가 없어도 돕니다.
 
 ## 진행 기록
 - [2026-11-11 개발 환경 뼈대](docs/작업기록/2026-11-11-개발환경-뼈대.md)
 - [2026-11-17 데이터 모델 설계](docs/작업기록/2026-11-17-데이터-모델.md)
+- [2026-11-18 수집 태스크: 비급여 항목과 가격 통계](docs/작업기록/2026-11-18-수집-태스크.md)

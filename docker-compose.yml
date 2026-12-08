@@ -7,7 +7,7 @@ services: #띄울 컨테이너 목록
     volumes: # DB데이터를 컨테이너 "밖"에 저장함 없을 시 컨테이너를 지울 때 수집한 데이터도 같이 사라짐
       - pgdata:/var/lib/postgresql/data
     healthcheck: #5초마다 DB가 접속 받을 준비가 됐는지 확인함 $$는 compose가 $를 직접 해석 X 컨테이너 안에 넘기라는 표시 
-      test: ["CMD-SHELL","pg_isready -U $${POSTGRES_USER} -d $${POSTGERS_DB}"]
+      test: ["CMD-SHELL","pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       retries: 10
 
