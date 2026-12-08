@@ -5,7 +5,7 @@ from datetime import date # 날짜 값을 만들기 위함
 from django.db import IntegrityError
 #테스트할 모델 불러오기
 from .models import Hospital, HospitalPrice, NonpayItem,PriceStat 
-from .tasks import collect_items,save_stats #테스트할 task 
+from .tasks import collect_items,save_stats,collect_hospital,collect_hospital_prices #테스트할 task 
 from .hira import fetch_all # 테스트할 API 호출 함수
 from unittest import mock #진짜 함수를 가짜로 바꿔끼워줌
 
@@ -163,4 +163,108 @@ class FetchAllErrorTest(SimpleTestCase): #DB를 사용하지 않는 테스트
         with self.assertRaises(RuntimeError) as ctx:
             fetch_all("getNonPaymentItemCodeList2") #항목 목록 요청 시도
         self.assertIn("30", str(ctx.exception))# 에러 문장에 결과 코드 30이 들어있는지
+FAKE_HOSPITALS = {
+    "HE1130000": [ # MRI 항목을 하는 병원들
+        { # 병원 A : 모든 칸이 있음
+            "ykiho": "YKIHO_A", "yadmNm": "중앙대학교병원", # 병원 코드, 병원명
+            "clCd": "01", "clCdNm": "상급종합", # 종별
+            "sidoCd": "110000", "sidoCdNm": "서울", # 시도
+            "sgguCd": "110008", "sgguCdNm": "동작구", # 시군구
+            "urlAddr": "http://example.com", # 비급여 안내 주소
+        },
+    ],
+    "UW608F310": [ # 크라운 항목을 하는 병원들
+        { # 병원 A가 또 나옴 > DB에는 한 줄만 남아야 함
+            "ykiho": "YKIHO_A", "yadmNm": "중앙대학교병원", # 같은 병원
+            "clCd": "01", "clCdNm": "상급종합", # 종별
+            "sidoCd": "110000", "sidoCdNm": "서울", # 시도
+            "sgguCd": "110008", "sgguCdNm": "동작구", # 시군구
+            "urlAddr": "http://example.com", # 주소
+        },
+        { # 병원 B : urlAddr 태그가 빠짐 > ""로 저장돼야 함
+            "ykiho": "YKIHO_B", "yadmNm": "경희대학교병원", # 병원 코드, 병원명
+            "clCd": "01", "clCdNm": "상급종합", # 종별
+            "sidoCd": "110000", "sidoCdNm": "서울", # 시도
+            "sgguCd": "110007", "sgguCdNm": "동대문구", # 시군구
+        },
+    ],
+}
 
+def fake_hosp_fetch(operation, itemCd): #가짜 fetch_all : 받은 항목코드에 맞는 병원 목록을 돌려줌
+    return FAKE_HOSPITALS[itemCd] # 딕셔너리에서 그 코드의 목록 꺼내기
+class CollectHospitalTest(TestCase): #병원 목록 수집 테스트
+    def setUp(self): #각 테스트 전에 항목 2개를 DB에 미리 생성 (태스트가 이 코드들로 API를 부름)
+        for code in FAKE_HOSPITALS: # 가짜 목록의 항목 코드 2개
+            NonpayItem.objects.create(#항목 저장
+                npay_cd=code, kor_nm="테스트 항목", #코드, 이름
+                adt_fr_dd = date (2018,4,2),adt_end_dd=date(9999, 12, 31), #적용기간
+            ) # 항목하나 끝
+    #fetch_all 을 가짜로 바꿈, 불릴때마다 fake_hosp_fetch가  대신 실행됨
+    @mock.patch("nonpay.tasks.fetch_all", side_effect=fake_hosp_fetch)
+    def test_same_hospital_in_two_items_saved_once(self, fake_fetch):
+        self.assertEqual(collect_hospital(),2)#병원 A,B >2곳이라고 돌려줘야함
+        collect_hospital() #한번 더 실행 (매일 돌려도 늘어나면 안 됨)
+        self.assertEqual(Hospital.objects.count(),2)#DB에도 2줄 그대로
+
+        a=Hospital.objects.get(ykiho="YKIHO_A")#병원 A 꺼내기
+        self.assertEqual(a.yadm_nm,"중앙대학교병원")#병원명이 잘 들어갔는지
+        self.assertEqual(a.sggu_cd_nm,"동작구")#시군구 이름까지 들어갔는지
+
+        b= Hospital.objects.get(ykiho="YKIHO_B")# 병원 B꺼내기
+        self.assertEqual(b.url_addr,"")#빠진 태그는 None이 아닌 빈 문자열
+        #항목 코드마다 올바른 이름, itemCd로 불렀는지
+        fake_fetch.assert_any_call("getNonPaymentItemHospList2",itemCd="UW608F310")
+
+#가짜 병원 상세 응답 : 병원 A의 가격표 (병원 B는 이미 가격이 있어서 불리면 안 됨)
+FAKE_PRICES = {
+    "YKIHO_A": [ # 병원 A의 가격 줄들
+        { # 같은 크라운 코드, 구치부
+            "npayCd": "UW608F310", "sno": "1248", # 항목 코드, 일련번호
+            "yadmNpayCdNm": "PFM(구치부)", "curAmt": "600000", # 병원이 붙인 이름, 금액
+            "adtFrDd": "20260903", "adtEndDd": "99991231", # 적용 기간
+        },
+        { # 같은 크라운 코드, 전치부 (sno만 다름 > 따로 저장돼야 함)
+            "npayCd": "UW608F310", "sno": "1247", # 항목 코드, 다른 일련번호
+            "yadmNpayCdNm": "PFM(전치부)", "curAmt": "650000", # 병원이 붙인 이름, 금액
+            "adtFrDd": "20260903", "adtEndDd": "99991231", # 적용 기간
+        },
+        { # 항목 목록에 없는 코드 > 건너뛰어야 함
+            "npayCd": "XX0000000", "sno": "1", "curAmt": "100000", # 코드, 일련번호, 금액
+            "adtFrDd": "20260903", "adtEndDd": "99991231", # 적용 기간
+        },
+    ],
+}
+
+def fake_price_fetch(operation,ykiho): #가짜 fetch_all : 받은 병원 코드에 맞는 가격표를 돌림
+    return FAKE_PRICES[ykiho]#병원B가 불리면 keyError > 테스트 실패
+
+class CollectHospitalPriceTest(TestCase):#병원 가격 수집 테스트
+    def setUp(self): #각 테스트 전 항목 1개, 병원 2곳, 병원 B의 가격 1줄을 미리 만듦
+        NonpayItem.objects.create( #크라운 항목
+            npay_cd ="UW608F310", kor_nm = "PFM 크라운",#코드,이름
+            adt_fr_dd=date(2026,9,3), adt_end_dd=date(9999,12,31),#적용기간
+        ) #항목 끝
+        Hospital.objects.create(ykiho="YKIHO_A",yadm_nm="중앙대학교병원")#병원 A : 가격 X > 불려야함
+        b = Hospital.objects.create(ykiho="YKIHO_B",yadm_nm="경희대학교병원") #병원 B
+        HospitalPrice.objects.create(#병원B는 이미 가격 1줄 있음 > 불리면 안됨
+            hospital=b, item_id="UW608F310", sno=1, cur_amt=700000,#병원,항목,일련번호,금액
+            adt_fr_dd=date(2026,9,3),adt_end_dd=date(9999,12,31),#적용기간
+            ) # 가격 끝
+    #fetch_all을 가짜로 바꿈, 불릴 때마다 fake_price_fetch가 대신 실행됨
+    @mock.patch("nonpay.tasks.fetch_all", side_effect=fake_price_fetch)
+    def test_saves_prices_skips_unknown_and_hospitals_with_prices(self, fake_fetch):
+        #경고 로그가 nonpay.tasks 로거에서 WARNING으로 나오는지 잡아냄
+        with self.assertLogs("nonpay.tasks", level="WARNING") as logs:
+            self.assertEqual(collect_hospital_prices(), 2) # 병원 A의 크라운 2줄만 저장 (없는 코드 1줄 제외)
+        self.assertIn("1개 건너뜀", logs.output[0]) # 건너뛴 코드 1개가 로그에 남았는지
+        #병원 A만 정확한 이름으로 딱 한 번 불렀는지 (병원 B는 안 불림)
+        fake_fetch.assert_called_once_with("getNonPaymentItemHospDtlList", ykiho="YKIHO_A")
+
+        back = HospitalPrice.objects.get(hospital_id="YKIHO_A", sno=1248) # 구치부 줄 꺼내기
+        self.assertEqual(back.cur_amt, 600000) # 금액이 원본 숫자 그대로인지
+        self.assertEqual(back.yadm_npay_cd_nm, "PFM(구치부)") # 병원이 붙인 이름
+        self.assertEqual(back.adt_end_dd, date(9999, 12, 31)) # "99991231" > 날짜로 바뀌었는지
+
+        collect_hospital_prices() # 한 번 더 실행 > 이제 A도 가격이 있으니 아무도 안 불림
+        self.assertEqual(fake_fetch.call_count, 1) # 호출 횟수는 처음 1번 그대로
+        self.assertEqual(HospitalPrice.objects.count(), 3) # A 2줄 + B 1줄, 늘어나지 않음
