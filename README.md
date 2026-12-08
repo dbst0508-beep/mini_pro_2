@@ -49,7 +49,7 @@ backend/          Django 프로젝트
   nonpay/         비급여 데이터 앱
     models.py     모델 4개
     hira.py       심평원 API 호출 (모든 페이지를 받아 dict 리스트로)
-    tasks.py      수집 태스크 (항목, 종별·지역 통계 저장)
+    tasks.py      수집 태스크 (항목, 종별·지역 통계, 병원, 병원별 가격 저장)
     tests.py      테스트 (외부 API는 mock)
 docs/작업기록/     작업마다 무엇을, 왜 바꿨는지 기록
 docker-compose.yml
@@ -83,18 +83,24 @@ uv run --env-file ../.env celery -A config worker -l info    # Celery 작업자 
 |---|---|---|
 | `collect_items` | ③ 비급여 항목 목록 | `NonpayItem` |
 | `collect_stats` | ⑥ 종별, ⑦ 지역 가격 통계 | `PriceStat` (가로형 응답을 (항목, 그룹)별 세로형으로 풀어서 저장) |
+| `collect_hospital` | ④ 병원목록요약 (항목마다 그 항목을 하는 병원) | `Hospital` |
+| `collect_hospital_prices` | ⑤ 병원목록상세 (병원마다 가격표 전체) | `HospitalPrice` |
 
-지금은 손으로 실행합니다 (매일 자동 실행은 예정). **항목을 먼저** 모아야 통계가 연결됩니다.
+지금은 손으로 실행합니다 (매일 자동 실행은 예정). 순서: **항목 → 통계**, **항목 → 병원 → 병원별 가격**. 앞 단계 결과로 다음 단계를 부릅니다.
 
 ```bash
 cd backend
 uv run --env-file ../.env python manage.py shell -c "from nonpay.tasks import collect_items; print(collect_items())"   # 항목 수집 (943건)
 uv run --env-file ../.env python manage.py shell -c "from nonpay.tasks import collect_stats; print(collect_stats())"   # 통계 수집
+uv run --env-file ../.env python manage.py shell -c "from nonpay.tasks import collect_hospital; print(collect_hospital())"   # 병원 수집 (④ 943번 호출)
+uv run --env-file ../.env python manage.py shell -c "from nonpay.tasks import collect_hospital_prices; print(collect_hospital_prices())"   # 병원별 가격 수집 (⑤ 병원 수만큼 호출)
 ```
 
 - 같은 데이터를 다시 받아도 줄이 늘지 않습니다 (덮어쓰기).
 - 통계에서 0이나 빈 값은 "데이터 없음"이라 NULL로 저장합니다. 그 밖의 금액은 원본 그대로입니다.
-- 항목 목록에 없는 통계 코드는 저장하지 않고 경고 로그로 개수를 남깁니다.
+- 항목 목록에 없는 코드(통계, 병원 가격)는 저장하지 않고 경고 로그로 개수를 남깁니다.
+- 병원별 가격은 **가격이 아직 없는 병원만** 부릅니다. 하루 호출 한도(오퍼레이션마다 10,000번)에 걸려 멈추면 다음 날 같은 명령으로 이어서 받습니다. 이미 받은 병원의 가격은 아직 갱신하지 않습니다.
+- 병원별 가격을 보여 줄 때도 병원 추천, 순위, 최저가 표시는 하지 않습니다.
 
 ## 테스트
 ```bash
@@ -107,3 +113,4 @@ uv run --env-file ../.env python manage.py test
 - [2026-11-11 개발 환경 뼈대](docs/작업기록/2026-11-11-개발환경-뼈대.md)
 - [2026-11-17 데이터 모델 설계](docs/작업기록/2026-11-17-데이터-모델.md)
 - [2026-11-18 수집 태스크: 비급여 항목과 가격 통계](docs/작업기록/2026-11-18-수집-태스크.md)
+- [2026-12-08 병원 가격 수집: ④ 병원목록요약, ⑤ 병원목록상세](docs/작업기록/2026-12-08-병원-가격-수집.md)

@@ -5,7 +5,9 @@ from datetime import datetime
 
 from celery import shared_task #task를 만드는 도구
 from .hira import fetch_all # hira.py에 있는 일꾼 함수
-from .models import NonpayItem,PriceStat # 저장할 모델
+from .models import NonpayItem,PriceStat,Hospital,HospitalPrice # 저장할 모델
+
+HOSPITAL_FIELDS = ["yadm_nm","cl_cd","cl_cd_nm","sido_cd","sido_cd_nm","sggu_cd","sggu_cd_nm","url_addr"]
 
 #현재 파일 이름이 붙은 로거
 logger = logging.getLogger(__name__)
@@ -99,3 +101,70 @@ def collect_stats(): #종별+지역 통계 수집
         "cl":save_stats("getNonPaymentItemClcdList", "cl"),# 종별
         "sido":save_stats("getNonPaymentItemSidoCdList", "sido"),#지역
     }
+
+@shared_task #셀러리 태스크 등록
+def collect_hospital(): # 병원 목록 요약으로 병원 목록 수집
+    codes = NonpayItem.objects.values_list("npay_cd", flat=True) #DB의 항목 코드 전부 943개
+    seen = set() #지금까지 나온 병원 코드 (전체 병원 수 세기)
+    for code in codes: # 항목 하나씩 
+        rows = fetch_all("getNonPaymentItemHospList2",itemCd=code) #이 항목을 받는 병원 목록
+        hospital = {} #이번 항목의 병원, ykiho로 중복 제거
+        for r in rows : #병원 한줄 씩
+            hospital[r["ykiho"]] = Hospital( #db저장전, 객체만
+                ykiho=r["ykiho"], #병원 고유값 (pk,꼭 있어야함)
+                yadm_nm=r["yadmNm"], #병원명 (있어야함)
+                cl_cd=r.get("clCd") or "", #종별코드
+                cl_cd_nm=r.get("clCdNm") or "", #종별이름
+                sido_cd=r.get("sidoCd") or "", #시도 코드
+                sido_cd_nm=r.get("sidoCdNm") or "", #시도 이름
+                sggu_cd=r.get("sgguCd") or "", #시군구 코드
+                sggu_cd_nm=r.get("sgguCdNm") or "" ,#시군구이름
+                url_addr=r.get("urlAddr") or "" #비급여 안내 주소
+             ) # 병원 객체 하나 끝
+        Hospital.objects.bulk_create( #이번 항목의 병원들을 한 번에 저장 (A안 : 항목마다 저장)
+            hospital.values(),#저장할 병원 객체
+            update_conflicts=True,#이미 있는 병원은 에러 대신 덮어쓰기
+            unique_fields=["ykiho"], #이미 존재함을 판단함
+            update_fields=HOSPITAL_FIELDS, #덮어쓸 칸
+        ) # 저장 끝
+        seen.update(hospital)#이번 병원 코드들을 전체 집합에 추가
+    logger.info("병원 %d곳 저장", len(seen))# 몇 곳 저장했는지 로그
+    return len(seen)# 결과 병원 수 
+
+@shared_task # 셀러리 태스크 등록
+def collect_hospital_prices(): # 병원 목록 상세 API로 병원별 가격 수집
+    known = set(NonpayItem.objects.values_list("npay_cd",flat=True))
+    #DB에 있는 항목코드 전부 943개 
+    #ponytail :  가격이 한 줄도 없는 병원만 부름 > 한도에 걸려 멈춰도 다음 날 이어서 받음. 이미 받은 병원의 가격은 갱신 X (Celery Beat 만들때 처리
+    ykihos = Hospital.objects.filter(prices__isnull=True).values_list("ykiho",flat=True) # 가격 없는 병원 코드들
+    saved = 0 # 저장한 가격 줄 수 (전체)
+    skipped = set() #항목 목록에 없어서 건너뛴 코드
+    for ykiho in ykihos: # 병원 하나씩
+        rows = fetch_all("getNonPaymentItemHospDtlList",ykiho=ykiho)#이 병원의 가격표 전체
+        prices = {} #이번 병원의 가격 줄, (sno, 적용개시일)로 중복 제거
+        for r in rows: # 가격별 한 줄씩
+            code = r ["npayCd"] #비급여 코드
+            if code not in known: #항목 목록에 없는 코드면 (결정1과 같음)
+                skipped.add(code)#기록만
+                continue # 건너뜀
+            adt_fr_dd = to_date(r["adtFrDd"])# 적용 개시일자 (중복 판단에도 사용)
+            prices[(r["sno"],adt_fr_dd)] = HospitalPrice( #db저장전, 객체만 생성
+                hospital_id=ykiho, #어느 병원인지(Hospital의 pk를 바로 넣음)
+                item_id = code, # 어느 항목인지 (NonpayItem의 PK를 넣음)
+                sno=int(r["sno"]), # 일련번호, 글자 > 숫자
+                yadm_npay_cd_nm = r.get("yadmNpayCdNm") or "", #병원이 붙인 항목 이름, 없으면 ""
+                cur_amt=int(r["curAmt"]), #현재 금액, 원본 숫자 그대로 (꼭있어야함)
+                adt_fr_dd=adt_fr_dd, #적용개시일자
+                adt_end_dd=to_date(r["adtEndDd"]),#적용종료일자(99991231=현재 유효)
+            ) # 가격 객체 하나 끝
+        HospitalPrice.objects.bulk_create(#이번 병원의 가격을 한번에 저장 (A안: 병원마다 저장)
+            prices.values(), #저장할 가격 객체들
+            update_conflicts=True, #이미 있는 줄이면 에러대신 덮어쓰기
+            unique_fields=["hospital","sno","adt_fr_dd"], #모델의 uniq_hospital_price와 같은 기준 
+            update_fields= ["item","yadm_npay_cd_nm","cur_amt","adt_end_dd"], #덮어쓸 칸
+        )#저장 끝
+        saved += len(prices) #이번 병원 줄 수를 전체에 더함
+    if skipped: #건너뛴 코드가 있다면
+        logger.warning("병원 가격 : 항목 목록에 없는 코드 %d개 건너뜀", len(skipped))#경고로 남김
+    logger.info("병원 가격 %d줄 저장",saved)#몇 줄 저장됐는지
+    return saved #결과는 저장한 가격 줄 수 
