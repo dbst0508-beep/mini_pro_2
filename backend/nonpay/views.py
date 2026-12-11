@@ -11,7 +11,7 @@ def price_search(request): #검색어로 항목, 가격을 찾아 돌려줌
     q = request.query_params.get("q","").strip()# 주소의 ?q= 값을 꺼냄, 없으면 빈글자, 앞뒤공백제거
     if not q: #검색어가 비어있으면
         return Response({"detail": "검색어(q)를 입력하세요."},status =400) #요청이 잘못된 경우 400
-    items = NonpayItem.objects.filter(kor_nm__icontains=q).prefetch_related("stats") #이름에 검색어가 들어간 항목(대소문자 무시) + 통계를 한번에 가져옴
+    items = NonpayItem.objects.filter(kor_nm__icontains=q,stats__isnull=False).distinct().prefetch_related("stats")#이름에 검색어가 있고 통계가 1줄 이상인 항목만, 중복 제거, 통계는 한번에 
     data = NonpayItemSerializer(items, many = True).data #찾은 항목들을 응답 양식대로 json 변환
     return Response({ # 응답 보냄
         "query": q, #받은 검색어

@@ -130,6 +130,8 @@
 | middAvg{시도} | 중간비용 |
 
 시도 접미사: `All` 전체, `Sl` 서울, `Ps` 부산, `Ich` 인천, `Tg` 대구, `Kw` 광주, `Dj` 대전, `Usn` 울산, `Kyg` 경기, `Kaw` 강원, `Ccbk` 충북, `Ccn` 충남, `Clb` 전북, `Cln` 전남, `Ksb` 경북, `Ksn` 경남, `Chj` 제주, `Sejong` 세종
+
+**실제 응답과 다른 점 (2026-12-11 DB로 확인)**: 충북은 `Ccb`, 세종은 `Sj`로 온다. 광주(`Kw`)는 실제 응답에 칸이 아예 없다. 이름표는 실제 값 기준으로 `backend/nonpay/serializers.py`의 `GROUP_NAMES`에 있다.
 예: `prcAvgSl` = 서울 평균비용
 
 ## ERD와 수집에 반영할 점

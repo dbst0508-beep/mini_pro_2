@@ -1,3 +1,4 @@
+from .serializers import PriceStatSerializer 
 #Django 테스트 기본 클래스 (DB를 깨끗하게 되돌려 줌)
 from django.test import TestCase,SimpleTestCase, override_settings #DB 사용 테스트, DB안쓰는 테스트, 설정값 잠시 바꿈
 from datetime import date # 날짜 값을 만들기 위함
@@ -293,6 +294,7 @@ class  PriceSearchApiTest(TestCase): # 검색 api 테스트
             (stat["prc_min"], stat["prc_max"], stat["prc_avg"], stat["midd_avg"]), #응답 4칸
             (None,800000,500000,450000), #DB에 넣은 값 그대로 
         ) # 비교 끝
+        self.assertEqual(stat["group_nm"],"서울")
 
     def test_no_match_says_no_data(self): #못 찾으면 추정하지 않고"데이터에 없음"
         res = self.client.get("/api/prices/",{"q":"없는 항목"})#DB에 없는 검색어
@@ -303,3 +305,21 @@ class  PriceSearchApiTest(TestCase): # 검색 api 테스트
     def test_blank_query_is_400(self): #검색어가 공백뿐이면 거절
         res = self.client.get("/api/prices/",{"q": "  "}) #공백만 보냄 > strip 후 빈 글자
         self.assertEqual(res.status_code,400) # 잘못된 요청 
+    def test_unknown_group_code_shown_as_is(self): #이름표에 없는 코드는 지어내지 않고 코드 그대로
+        stat = PriceStat(item_id="HE1130000",kind = "sido", group_cd="Kw", std_date = date(2024, 1, 1))#DB에 저장하지 않은 통계 객체
+        self.assertEqual(PriceStatSerializer(stat).data["group_nm"],"Kw") #이름 대신 코드로 
+        
+    def test_items_without_stats_are_hidden(self):  # 통계 없는 분류(폴더) 항목은 결과에서 빠짐
+        NonpayItem.objects.create(  # 가격 없는 분류 항목 하나 더
+            npay_cd="1032A", kor_nm="MRI-기본검사",  # 이름에 MRI가 들어가지만 통계 없음
+            adt_fr_dd=date(2024, 11, 26), adt_end_dd=date(9999, 12, 31),  # 적용기간
+        )  # 항목 끝
+        res = self.client.get("/api/prices/", {"q": "mri"})  # 두 항목 모두 이름에 MRI가 있음
+        self.assertEqual([i["npay_cd"] for i in res.json()["items"]], ["HE1130000"])  # 통계 있는 항목만 남음
+
+    def test_stats_follow_name_table_order(self):  # 표 줄 순서가 이름표 순서 (가격 순 아님)
+        PriceStat.objects.create(  # setUp의 서울(Sl)보다 나중에 전국(All)을 저장
+            item_id="HE1130000", kind="sido", group_cd="All", std_date=date(2024, 1, 1), prc_max=900000,  # 전국 통계
+        )  # 통계 끝
+        res = self.client.get("/api/prices/", {"q": "mri"})  # 검색
+        self.assertEqual([s["group_cd"] for s in res.json()["items"][0]["stats"]], ["All", "Sl"])  # 저장 순서와 상관없이 전국이 먼저
