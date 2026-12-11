@@ -50,6 +50,8 @@ backend/          Django 프로젝트
     models.py     모델 4개
     hira.py       심평원 API 호출 (모든 페이지를 받아 dict 리스트로)
     tasks.py      수집 태스크 (항목, 종별·지역 통계, 병원, 병원별 가격 저장)
+    serializers.py  조회 응답 양식 (DB 값 → JSON, 금액은 그대로)
+    views.py      조회 API (GET /api/prices/?q=)
     tests.py      테스트 (외부 API는 mock)
 docs/작업기록/     작업마다 무엇을, 왜 바꿨는지 기록
 docker-compose.yml
@@ -102,15 +104,36 @@ uv run --env-file ../.env python manage.py shell -c "from nonpay.tasks import co
 - 병원별 가격은 **가격이 아직 없는 병원만** 부릅니다. 하루 호출 한도(오퍼레이션마다 10,000번)에 걸려 멈추면 다음 날 같은 명령으로 이어서 받습니다. 이미 받은 병원의 가격은 아직 갱신하지 않습니다.
 - 병원별 가격을 보여 줄 때도 병원 추천, 순위, 최저가 표시는 하지 않습니다.
 
+## 조회 API
+
+화면은 이 API로 우리 DB 결과만 받습니다. 심평원 API나 LLM을 부르지 않습니다.
+
+```
+GET /api/prices/?q=검색어
+```
+
+- 항목 이름에 검색어가 들어 있는 항목과 그 항목의 종별·지역 가격 통계를 돌려줍니다 (대소문자 무시).
+- 금액은 DB 값 그대로입니다. 데이터가 없는 칸은 `null`입니다.
+- 모든 응답에 출처(`source`), "병원급 이상 기준"(`basis`)이 붙고, 항목마다 기준일(`adt_fr_dd`, 적용개시일자)이 있습니다.
+- 찾은 항목이 없으면 `message: "데이터에 없음"`, 검색어가 비어 있으면 400입니다.
+- 가격 순 정렬, 순위, 최저가 표시는 하지 않습니다.
+- 지금은 키워드 검색만 합니다. 자연어 질문(임베딩 검색)과 LLM 설명 문장은 예정입니다.
+
+```bash
+curl -s "http://127.0.0.1:8000/api/prices/?q=MRI" | python -m json.tool --no-ensure-ascii   # runserver를 켠 뒤
+```
+
 ## 테스트
 ```bash
 cd backend
 uv run --env-file ../.env python manage.py test
 ```
 외부 API(심평원, LLM)는 테스트에서 mock으로 대체합니다. 공공데이터포털 인증키가 없어도 돕니다.
+테스트는 PostgreSQL에 테스트용 DB를 만들기 때문에 `docker compose up -d db`로 db가 켜져 있어야 합니다.
 
 ## 진행 기록
 - [2026-11-11 개발 환경 뼈대](docs/작업기록/2026-11-11-개발환경-뼈대.md)
 - [2026-11-17 데이터 모델 설계](docs/작업기록/2026-11-17-데이터-모델.md)
 - [2026-11-18 수집 태스크: 비급여 항목과 가격 통계](docs/작업기록/2026-11-18-수집-태스크.md)
 - [2026-12-08 병원 가격 수집: ④ 병원목록요약, ⑤ 병원목록상세](docs/작업기록/2026-12-08-병원-가격-수집.md)
+- [2026-12-11 가격 조회 API (DRF)](docs/작업기록/2026-12-11-가격-조회-API.md)
