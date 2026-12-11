@@ -21,7 +21,7 @@
 | 백엔드 | Django, Django REST Framework |
 | DB | PostgreSQL 16 + pgvector |
 | 비동기 수집 | Celery, Celery Beat, Redis |
-| 프론트엔드 | React (Vite) (예정) |
+| 프론트엔드 | React (Vite) |
 | 실행 | Docker Compose (지금은 db, redis만) |
 
 ## 데이터 모델
@@ -52,6 +52,9 @@ backend/          Django 프로젝트
     tasks.py      수집 태스크 (항목, 종별·지역 통계, 병원, 병원별 가격 저장)
     serializers.py  조회 응답 양식 (DB 값 → JSON, 금액은 그대로)
     views.py      조회 API (GET /api/prices/?q=)
+frontend/         React 화면 (Vite)
+  src/App.jsx     검색창, 항목 카드, 종별·지역 탭, 가격 표
+  vite.config.js  개발 서버 설정 (/api 요청을 Django로 넘기는 proxy)
     tests.py      테스트 (외부 API는 mock)
 docs/작업기록/     작업마다 무엇을, 왜 바꿨는지 기록
 docker-compose.yml
@@ -70,6 +73,16 @@ uv run --env-file ../.env python manage.py migrate           # DB 표 만들기
 uv run --env-file ../.env python manage.py runserver         # Django 실행
 uv run --env-file ../.env celery -A config worker -l info    # Celery 작업자 실행 (다른 터미널)
 ```
+
+화면(React) 실행 — 준비물: Node.js 20 이상
+
+```bash
+cd frontend
+npm install       # 처음 한 번: package.json에 적힌 패키지 설치
+npm run dev       # 개발 서버 실행 → http://localhost:5173
+```
+
+개발 서버는 `/api`로 시작하는 요청을 Django(`127.0.0.1:8000`)로 넘깁니다. 그래서 Django `runserver`도 함께 켜 둡니다.
 
 `.env`에 채울 값
 - `POSTGRES_PASSWORD`, `DJANGO_SECRET_KEY`: 직접 정한 값
@@ -115,6 +128,8 @@ GET /api/prices/?q=검색어
 - 항목 이름에 검색어가 들어 있는 항목과 그 항목의 종별·지역 가격 통계를 돌려줍니다 (대소문자 무시).
 - 금액은 DB 값 그대로입니다. 데이터가 없는 칸은 `null`입니다.
 - 모든 응답에 출처(`source`), "병원급 이상 기준"(`basis`)이 붙고, 항목마다 기준일(`adt_fr_dd`, 적용개시일자)이 있습니다.
+- 가격 통계가 있는 항목만 돌려줍니다 (가격이 없는 분류 이름은 빠짐).
+- 통계 줄마다 그룹 코드(`group_cd`, 원본 그대로)와 이름(`group_nm`, 예: 서울)이 함께 오고, 이름표 순서(전체 → 상급종합 …, 전국 → 서울 …)로 정렬됩니다. 이름표에 없는 코드는 코드 그대로 보여 줍니다.
 - 찾은 항목이 없으면 `message: "데이터에 없음"`, 검색어가 비어 있으면 400입니다.
 - 가격 순 정렬, 순위, 최저가 표시는 하지 않습니다.
 - 지금은 키워드 검색만 합니다. 자연어 질문(임베딩 검색)과 LLM 설명 문장은 예정입니다.
@@ -127,6 +142,8 @@ curl -s "http://127.0.0.1:8000/api/prices/?q=MRI" | python -m json.tool --no-ens
 ```bash
 cd backend
 uv run --env-file ../.env python manage.py test
+cd ../frontend
+npm run lint      # 화면 코드 검사 (ESLint)
 ```
 외부 API(심평원, LLM)는 테스트에서 mock으로 대체합니다. 공공데이터포털 인증키가 없어도 돕니다.
 테스트는 PostgreSQL에 테스트용 DB를 만들기 때문에 `docker compose up -d db`로 db가 켜져 있어야 합니다.
@@ -137,3 +154,4 @@ uv run --env-file ../.env python manage.py test
 - [2026-11-18 수집 태스크: 비급여 항목과 가격 통계](docs/작업기록/2026-11-18-수집-태스크.md)
 - [2026-12-08 병원 가격 수집: ④ 병원목록요약, ⑤ 병원목록상세](docs/작업기록/2026-12-08-병원-가격-수집.md)
 - [2026-12-11 가격 조회 API (DRF)](docs/작업기록/2026-12-11-가격-조회-API.md)
+- [2026-12-11 검색 화면 (React) + 그룹 이름표](docs/작업기록/2026-12-11-검색-화면.md)
