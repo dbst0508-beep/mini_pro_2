@@ -268,3 +268,38 @@ class CollectHospitalPriceTest(TestCase):#병원 가격 수집 테스트
         collect_hospital_prices() # 한 번 더 실행 > 이제 A도 가격이 있으니 아무도 안 불림
         self.assertEqual(fake_fetch.call_count, 1) # 호출 횟수는 처음 1번 그대로
         self.assertEqual(HospitalPrice.objects.count(), 3) # A 2줄 + B 1줄, 늘어나지 않음
+
+class  PriceSearchApiTest(TestCase): # 검색 api 테스트
+    def setUp(self): # 각 테스트 전 항목 1개 통계 1줄을 DB에 만듬
+        NonpayItem.objects.create( #항목 만들기
+            npay_cd = "HE1130000", kor_nm = "MRI/척추",#코드, 이름 (대문자 MRI)
+            adt_fr_dd = date(2018,4,2), adt_end_dd=date(9999, 12,31),#적용기간
+        ) # 항목 끝
+        PriceStat.objects.create( #위 항목의 통계 한 줄
+            item_id = "HE1130000", kind = "sido", group_cd = "Sl",std_date =date(2024, 1, 1), #항목, 지역, 서울, 기준일
+            prc_min = None , prc_max = 800000, prc_avg = 500000, midd_avg = 450000, #최소값은 데이터 없음 (null)
+        ) #통계 끝
+    def test_found_item_returns_db_values_as_is(self): #찾으면 DB 숫자가 그대로 표시
+        res = self.client.get("/api/prices/", {"q":"mri"})#소문자로 검색 > 대문자 무시
+        self.assertEqual(res.status_code, 200) #정상응답
+        body = res.json()#응답 json을 dict로
+        self.assertEqual(body["message"], "") #찾았으니 빈 메세지
+        self.assertEqual(body["source"], "건강보험심사평가원 비급여진료비 정보 (공공데이터포털)") #출처가 붙었는지
+        self.assertEqual(body["basis"],"병원급 이상 기준") #기준 문구가 붙었는지
+        item = body["items"][0] #찾은 첫 항목
+        self.assertEqual(item["adt_fr_dd"],"2018-04-02")#기준일이 글자로
+        stat = item["stats"][0]# 그 항목의 통계한줄
+        self.assertEqual( #금액 4칸을 한 번에 비교
+            (stat["prc_min"], stat["prc_max"], stat["prc_avg"], stat["midd_avg"]), #응답 4칸
+            (None,800000,500000,450000), #DB에 넣은 값 그대로 
+        ) # 비교 끝
+
+    def test_no_match_says_no_data(self): #못 찾으면 추정하지 않고"데이터에 없음"
+        res = self.client.get("/api/prices/",{"q":"없는 항목"})#DB에 없는 검색어
+        self.assertEqual(res.status_code,200)#요청 자체는 정상
+        self.assertEqual(res.json()["items"],[])#항목 0개
+        self.assertEqual(res.json()["message"],"데이터에 없음")#안내문구
+
+    def test_blank_query_is_400(self): #검색어가 공백뿐이면 거절
+        res = self.client.get("/api/prices/",{"q": "  "}) #공백만 보냄 > strip 후 빈 글자
+        self.assertEqual(res.status_code,400) # 잘못된 요청 
