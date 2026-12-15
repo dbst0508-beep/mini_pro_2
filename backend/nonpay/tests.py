@@ -9,6 +9,7 @@ from .models import Hospital, HospitalPrice, NonpayItem,PriceStat
 from .tasks import collect_items,save_stats,collect_hospital,collect_hospital_prices #테스트할 task 
 from .hira import fetch_all # 테스트할 API 호출 함수
 from unittest import mock #진짜 함수를 가짜로 바꿔끼워줌
+import requests #가짜 LLM이 네트워크 오류 흉내용
 
 #HospitalPrice의 중복 금지 규칙
 class HospitalPriceUniqueTest(TestCase):
@@ -280,6 +281,10 @@ class  PriceSearchApiTest(TestCase): # 검색 api 테스트
             item_id = "HE1130000", kind = "sido", group_cd = "Sl",std_date =date(2024, 1, 1), #항목, 지역, 서울, 기준일
             prc_min = None , prc_max = 800000, prc_avg = 500000, midd_avg = 450000, #최소값은 데이터 없음 (null)
         ) #통계 끝
+        patcher = mock.patch("nonpay.llm.ask_llm", return_value="")  # 진짜 Gemini 대신 가짜 함수를 끼움   
+        self.fake_llm = patcher.start()  # 가짜 끼우기 시작, 각 테스트에서 답을 바꿀 수 있게 저장
+        self.addCleanup(patcher.stop)  # 테스트가 끝나면 원래 함수로 되돌림
+
     def test_found_item_returns_db_values_as_is(self): #찾으면 DB 숫자가 그대로 표시
         res = self.client.get("/api/prices/", {"q":"mri"})#소문자로 검색 > 대문자 무시
         self.assertEqual(res.status_code, 200) #정상응답
@@ -301,6 +306,7 @@ class  PriceSearchApiTest(TestCase): # 검색 api 테스트
         self.assertEqual(res.status_code,200)#요청 자체는 정상
         self.assertEqual(res.json()["items"],[])#항목 0개
         self.assertEqual(res.json()["message"],"데이터에 없음")#안내문구
+        self.fake_llm.assert_not_called()  # 데이터가 없으면 LLM을 부르지 않음 (근거 없이 쓰지 않게)
 
     def test_blank_query_is_400(self): #검색어가 공백뿐이면 거절
         res = self.client.get("/api/prices/",{"q": "  "}) #공백만 보냄 > strip 후 빈 글자
@@ -323,3 +329,33 @@ class  PriceSearchApiTest(TestCase): # 검색 api 테스트
         )  # 통계 끝
         res = self.client.get("/api/prices/", {"q": "mri"})  # 검색
         self.assertEqual([s["group_cd"] for s in res.json()["items"][0]["stats"]], ["All", "Sl"])  # 저장 순서와 상관없이 전국이 먼저
+
+    def add_total_stat(self):  # 종별 '전체' 통계 한 줄 추가 (explain이 LLM에 보내는 줄)
+        PriceStat.objects.create(  # 통계 만들기
+            item_id="HE1130000", kind="cl", group_cd="All", std_date=date(2024, 1, 1),  # 항목, 종별, 전체, 기준일
+            prc_min=300000, prc_max=800000, prc_avg=500000, midd_avg=450000,  # 금액 4칸
+        )  # 통계 끝
+
+    def test_explanation_and_ai_notice_added(self):  # LLM 설명과 "AI가 생성한 답변"이 응답에 붙음
+        self.add_total_stat()  # LLM에 보낼 통계 준비
+        self.fake_llm.return_value = "검사 비용은 병원마다 차이가 큽니다."  # 가짜 LLM의 답 (숫자 없음)
+        body = self.client.get("/api/prices/", {"q": "mri"}).json()  # 검색하고 응답을 dict로
+        self.assertEqual(body["explanation"], "검사 비용은 병원마다 차이가 큽니다.")  # 설명 문장이 그대로 들어감
+        self.assertEqual(body["ai_notice"], "AI가 생성한 답변")  # AI 표시가 붙음
+        self.assertIn("최대 800000", self.fake_llm.call_args.args[0])  # LLM에 보낸 질문에 DB 값이 그대로 들어감
+
+    def test_llm_failure_still_returns_prices(self):  # LLM이 실패해도 가격 표는 나옴
+        self.add_total_stat()  # LLM에 보낼 통계 준비
+        self.fake_llm.side_effect = requests.RequestException("429 한도 초과")  # 가짜 LLM이 네트워크 오류를 냄
+        with self.assertLogs("nonpay.llm", "WARNING"):  # 실패 로그가 남는지 확인 (테스트 화면에 로그가 섞이지도 않음)
+            res = self.client.get("/api/prices/", {"q": "mri"})  # 검색
+        self.assertEqual(res.status_code, 200)  # 500이 아니라 정상 응답
+        self.assertEqual(res.json()["explanation"], "")  # 설명만 빠짐
+        self.assertEqual(len(res.json()["items"]), 1)  # 가격 항목은 그대로 있음
+
+    def test_answer_with_number_is_dropped(self):  # LLM 답에 숫자가 섞이면 버림
+        self.add_total_stat()  # LLM에 보낼 통계 준비
+        self.fake_llm.return_value = "최대 80만 원입니다."  # 규칙을 어기고 숫자를 쓴 답
+        with self.assertLogs("nonpay.llm", "WARNING"):  # 버렸다는 로그가 남는지 확인
+            body = self.client.get("/api/prices/", {"q": "mri"}).json()  # 검색
+        self.assertEqual(body["explanation"], "")  # 숫자 섞인 답은 응답에 안 들어감
