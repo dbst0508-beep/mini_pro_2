@@ -22,6 +22,7 @@
 | DB | PostgreSQL 16 + pgvector |
 | 비동기 수집 | Celery, Celery Beat, Redis |
 | 프론트엔드 | React (Vite) |
+| LLM | Gemini API 무료 플랜 (`requests`로 직접 호출, 설명 문장만 씀) |
 | 실행 | Docker Compose (지금은 db, redis만) |
 
 ## 데이터 모델
@@ -52,10 +53,11 @@ backend/          Django 프로젝트
     tasks.py      수집 태스크 (항목, 종별·지역 통계, 병원, 병원별 가격 저장)
     serializers.py  조회 응답 양식 (DB 값 → JSON, 금액은 그대로)
     views.py      조회 API (GET /api/prices/?q=)
-frontend/         React 화면 (Vite)
-  src/App.jsx     검색창, 항목 카드, 종별·지역 탭, 가격 표
-  vite.config.js  개발 서버 설정 (/api 요청을 Django로 넘기는 proxy)
+    llm.py        LLM 호출 함수 하나(ask_llm)와 설명 문장 만들기(explain)
     tests.py      테스트 (외부 API는 mock)
+frontend/         React 화면 (Vite)
+  src/App.jsx     검색창, AI 설명 상자, 항목 카드, 종별·지역 탭, 가격 표
+  vite.config.js  개발 서버 설정 (/api 요청을 Django로 넘기는 proxy)
 docs/작업기록/     작업마다 무엇을, 왜 바꿨는지 기록
 docker-compose.yml
 .env.example      필요한 환경변수 이름 (값은 비어 있음)
@@ -87,6 +89,8 @@ npm run dev       # 개발 서버 실행 → http://localhost:5173
 `.env`에 채울 값
 - `POSTGRES_PASSWORD`, `DJANGO_SECRET_KEY`: 직접 정한 값
 - `DATA_GO_KR_API_KEY`: 공공데이터포털에서 위 API를 활용신청한 뒤 받은 일반 인증키
+- `LLM_API_KEY`: Google AI Studio에서 받은 Gemini API 키
+- `LLM_MODEL`: 쓸 Gemini 모델 이름 (기본 `gemini-3.5-flash-lite`). 무료 플랜에서 쓸 수 있는 모델은 바뀔 수 있으니 AI Studio에서 확인하고, 바꿀 때는 코드 대신 이 값만 고칩니다
 
 `.env`는 git에 올리지 않습니다.
 
@@ -119,7 +123,7 @@ uv run --env-file ../.env python manage.py shell -c "from nonpay.tasks import co
 
 ## 조회 API
 
-화면은 이 API로 우리 DB 결과만 받습니다. 심평원 API나 LLM을 부르지 않습니다.
+화면은 이 API로 우리 DB 결과만 받습니다. 심평원 API는 부르지 않습니다. LLM(Gemini)은 서버에서만 불러 설명 문장을 만듭니다.
 
 ```
 GET /api/prices/?q=검색어
@@ -132,7 +136,10 @@ GET /api/prices/?q=검색어
 - 통계 줄마다 그룹 코드(`group_cd`, 원본 그대로)와 이름(`group_nm`, 예: 서울)이 함께 오고, 이름표 순서(전체 → 상급종합 …, 전국 → 서울 …)로 정렬됩니다. 이름표에 없는 코드는 코드 그대로 보여 줍니다.
 - 찾은 항목이 없으면 `message: "데이터에 없음"`, 검색어가 비어 있으면 400입니다.
 - 가격 순 정렬, 순위, 최저가 표시는 하지 않습니다.
-- 지금은 키워드 검색만 합니다. 자연어 질문(임베딩 검색)과 LLM 설명 문장은 예정입니다.
+- `explanation`: LLM이 쓴 설명 문장입니다. 앞 5개 항목의 종별 '전체' 통계만 보고 씁니다. **숫자가 하나라도 섞이면 버리고** 빈 글자(`""`)를 보냅니다. LLM이 실패해도(한도 초과, 네트워크 오류) 빈 글자만 보내고 가격은 그대로 보여 줍니다.
+- `ai_notice`: 모든 응답에 "AI가 생성한 답변"이 붙습니다. 화면은 설명 문장 옆에 이 문구를 표시합니다.
+- 찾은 항목이 없으면 LLM을 부르지 않습니다.
+- 지금은 키워드 검색만 합니다. 자연어 질문(임베딩 검색)은 예정입니다.
 
 ```bash
 curl -s "http://127.0.0.1:8000/api/prices/?q=MRI" | python -m json.tool --no-ensure-ascii   # runserver를 켠 뒤
@@ -145,7 +152,7 @@ uv run --env-file ../.env python manage.py test
 cd ../frontend
 npm run lint      # 화면 코드 검사 (ESLint)
 ```
-외부 API(심평원, LLM)는 테스트에서 mock으로 대체합니다. 공공데이터포털 인증키가 없어도 돕니다.
+외부 API(심평원, LLM)는 테스트에서 mock으로 대체합니다. 공공데이터포털 인증키와 Gemini 키가 없어도 돕니다.
 테스트는 PostgreSQL에 테스트용 DB를 만들기 때문에 `docker compose up -d db`로 db가 켜져 있어야 합니다.
 
 ## 진행 기록
@@ -155,3 +162,4 @@ npm run lint      # 화면 코드 검사 (ESLint)
 - [2026-12-08 병원 가격 수집: ④ 병원목록요약, ⑤ 병원목록상세](docs/작업기록/2026-12-08-병원-가격-수집.md)
 - [2026-12-11 가격 조회 API (DRF)](docs/작업기록/2026-12-11-가격-조회-API.md)
 - [2026-12-11 검색 화면 (React) + 그룹 이름표](docs/작업기록/2026-12-11-검색-화면.md)
+- [2026-12-15 LLM 설명 문장 (Gemini)](docs/작업기록/2026-12-15-LLM-설명.md)

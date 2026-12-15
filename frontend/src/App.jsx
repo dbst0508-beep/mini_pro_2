@@ -47,10 +47,12 @@ function App(){ //화면 전체를 그리는 컴포넌트 (react에서 화면조
   const [q, setQ] = useState('')// 입력창 글자, 처음엔 빈 글자, setQ로 바꿈
   const [data, setData] = useState(null) //api 응답, 처음엔 null
   const [error, setError] = useState('')//오류 문구 처음엔 없음
+  const [loading, setLoading] = useState(false)  // 검색 중인지 기억함,
 
   async function search(e) { //검색 버튼이나 Enter를 누르면 실행 (async = 기다리는 작업이 있음)
     e.preventDefault()// form의 기본 동작(페이지 새로고침)을 막음
-    setError('') // 이전 오류 문구 지우기 
+    setError('') // 이전 오류 문구 지우기
+    setLoading(true) // 검색 시작: 버튼을 잠그고 '검색 중…' 표시
     try{ //서버가 꺼져있는 등 실패할 수 있는 부분
       const res = await
 fetch(`/api/prices/?q=${encodeURIComponent(q)}`) //proxy를 거쳐 장고에 요청, 한글 공백은 주소에 쓸 수 있게 변환
@@ -65,8 +67,10 @@ fetch(`/api/prices/?q=${encodeURIComponent(q)}`) //proxy를 거쳐 장고에 요
     } catch{ //연결 자체가 안 됐을때 (장고 꺼짐 등)
       setError('서버에 연결할 수 없습니다.') //안내문구
       setData(null) //이전결과 지우기
-
+    } finally {  // 성공하든 실패하든 마지막에 항상 실행됨
+      setLoading(false)  // 검색 끝: 버튼 잠금 해제
     } //try 끝
+
 
   } // search 끝
 return( //화면 모양 (HTML처럼 생긴 JSX)
@@ -74,10 +78,16 @@ return( //화면 모양 (HTML처럼 생긴 JSX)
     <h1>비급여 진료비 검색</h1> {/*제목 */}
     <form onSubmit={search}> {/*버튼 클릭이나 Enter > search 실행*/}
       <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="예: MRI" />  {/* 입력할 때마다 q에 저장 */}
-      <button>검색</button> {/*form안의 버튼 = 제출 버튼 */}
+      <button disabled={loading}>{loading ? '검색 중…' : '검색'}</button> {/*검색 중엔 못 누르고 글자가 '검색 중…'으로 바뀜*/}
     </form> {/*form 끝*/}
     {error && <p>{error}</p>} {/*오류 문구가 있을때만 보여줌*/}
       {data?.message && <p className='notice'>{data.message}</p>}{/* 못 찾았을 때 서버가 준 "데이터에 없음" */}
+    {data?.explanation && (  // LLM 설명이 있을 때만 보여 줌 (실패하면 ""라서 상자 자체가 안 나옴)
+      <div className="explain">  {/* 설명 상자 */}
+        <span className="ai-label">{data.ai_notice}</span>  {/* "AI가 생성한 답변" 라벨 */}
+        <p>{data.explanation}</p>  {/* 설명 문장 (숫자 없음, 가격은 아래 표가 보여 줌) */}
+      </div>  // 상자 끝
+    )}  {/* 조건 끝 */}
     {data?.items.length > 0 && (  // 결과가 1개 이상일 때만 안내를 보여 줌
       <details className="guide">  {/* 누르면 펼쳐지고 접히는 상자 (HTML 기본 기능) */}
         <summary>표 읽는 법</summary>  {/* 접혀 있을 때 보이는 제목 */}

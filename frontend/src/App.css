@@ -15,3 +15,6 @@ th:first-child, td:first-child { text-align: left; }  /* 첫 칸(구분 이름)�
 footer { margin-top: 24px; font-size: 13px; color: #666; }  /* 맨 아래 출처 문구 */
 .guide { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 10px 16px; margin-bottom: 12px; font-size: 14px; }  /* 안내 상자: 카드와 같은 모양 */
 .guide summary { cursor: pointer; font-weight: bold; }  /* "표 읽는 법" 제목: 누를 수 있게 손가락 커서, 굵게 */
+.explain { background: #f5f8ff; border: 1px solid #cdd9f5; border-radius: 8px; padding: 10px 16px; margin-bottom: 12px; font-size: 14px; }  /* 설명 상자: 카드와 같은 모양, 연한 파란 바탕으로 표와 구분 */
+.ai-label { font-size: 12px; font-weight: bold; color: #36c; }  /* "AI가 생성한 답변" 라벨: 작고 파란 글씨 */
+.explain p { margin: 4px 0 0; }  /* 라벨 아래 설명 문장 간격 */
